@@ -1,7 +1,7 @@
 function(epic_package package helper)
     set(src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
     add_executable(EpicStorePlugin "${src}/main.cpp")
-    target_link_libraries(EpicStorePlugin PRIVATE Qt6::Core)
+    target_link_libraries(EpicStorePlugin PRIVATE Qt6::Core Qt6::Network)
     target_compile_features(EpicStorePlugin PRIVATE cxx_std_17)
     set_target_properties(EpicStorePlugin PROPERTIES OUTPUT_NAME plugin RUNTIME_OUTPUT_DIRECTORY "${package}")
     add_custom_target(EpicPackage ALL

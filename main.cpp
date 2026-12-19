@@ -6,6 +6,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QEventLoop>
 #include <QUrlQuery>
 #include <QRegularExpression>
 #include <cstdio>
@@ -23,6 +26,35 @@ void send(Json message) {
     const auto line=QJsonDocument(message).toJson(QJsonDocument::Compact)+'\n';
     fwrite(line.constData(),1,line.size(),stdout);
     fflush(stdout);
+}
+Json playTimes(const QString &dir, const QString &account) {
+    const auto user=readObject(dir+"/user.json");
+    const auto token=user["access_token"].toString().toLatin1();
+    if (token.isEmpty() || user["account_id"]!=account ||
+        !QRegularExpression("^[a-fA-F0-9]{32}$").match(account).hasMatch()) return {};
+    QNetworkAccessManager network;
+    QNetworkRequest req(QUrl("https://library-service.live.use1a.on.epicgames.com/library/api/public/playtime/account/"+account+"/all"));
+    req.setRawHeader("Authorization","Bearer "+token);
+    req.setTransferTimeout(5000);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
+    auto reply=network.get(req);
+    QEventLoop loop;
+    QObject::connect(reply,&QNetworkReply::finished,&loop,&QEventLoop::quit);
+    if (!reply->isFinished()) loop.exec();
+    if (reply->error() || reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()!=200) return {};
+    Json times;
+    for (const auto &value:QJsonDocument::fromJson(reply->readAll()).array()) {
+        const auto row=value.toObject();
+        const auto id=row["artifactId"].toString();
+        const auto seconds=row["totalTime"].toInteger(-1);
+        if (id.isEmpty() || (row.contains("accountId") && row["accountId"]!=account)) continue;
+        Json metrics;
+        if (seconds>=0) metrics["play_seconds"]=seconds;
+        // Optional only. A duration alone says nothing about the number of sessions.
+        if (row["sessionCount"].toInteger(-1)>=0) metrics["play_count"]=row["sessionCount"];
+        if (!metrics.isEmpty()) times[id]=metrics;
+    }
+    return times;
 }
 Json snapshot(const QString &dir) {
     const auto user=readObject(dir+"/user.json");
@@ -160,13 +192,23 @@ int main(int argc,char **argv) {
     if (method=="getLibrary") {
         const auto doc=QJsonDocument::fromJson(body);
         if (!doc.isArray() || result["account"]!=account) return error(-32008,"Invalid library");
+        QCoreApplication::addLibraryPath(QDir(app.applicationDirPath()+"/../..").absolutePath());
+        const auto times=playTimes(dir,account);
         QJsonArray games;
         for (const auto &value : doc.array()) {
             const auto item=value.toObject();
             if (item["app_name"].toString().isEmpty() || item["app_title"].toString().isEmpty())
                 return error(-32008,"Invalid game");
-            games.append(Json{{"app_id",item["app_name"]},{"name",item["app_title"]},
-                              {"external_uid",item["metadata"].toObject()["id"]}});
+            auto game=times.value(item["app_name"].toString()).toObject();
+            game["app_id"]=item["app_name"];
+            game["name"]=item["app_title"];
+            game["external_uid"]=item["metadata"].toObject()["id"];
+            for (const auto &category:item["metadata"].toObject()["categories"].toArray()) {
+                const auto type=category.toObject()["path"].toString().section('/',0,0).toLower();
+                if (type=="applications" || type=="software" || type=="editors" || type=="tools")
+                    game["is_game"]=false;
+            }
+            games.append(game);
         }
         result["games"]=games;
     }
